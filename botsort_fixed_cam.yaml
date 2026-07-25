@@ -1,0 +1,19 @@
+# BoT-SORT tracker config para BPH-YOLO Fase 2 -- camara fija de laboratorio.
+# Basado en el default de Ultralytics, con dos cambios deliberados:
+#   1. with_reid: True  -- reidentificacion por apariencia, para que una persona
+#      que sale y vuelve a entrar de cuadro conserve su track_id en vez de recibir
+#      uno nuevo (requisito explicito del diseño de Fase 2).
+#   2. gmc_method: none -- la camara es fija (no hay movimiento de camara que
+#      compensar), asi que sparseOptFlow solo consume computo sin aportar nada.
+tracker_type: botsort
+track_high_thresh: 0.25
+track_low_thresh: 0.1
+new_track_thresh: 0.25
+track_buffer: 30
+match_thresh: 0.8
+fuse_score: True
+gmc_method: none
+proximity_thresh: 0.5
+appearance_thresh: 0.8
+with_reid: True
+model: auto

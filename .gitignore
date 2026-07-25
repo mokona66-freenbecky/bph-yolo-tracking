@@ -1,0 +1,32 @@
+# Videos de prueba y de salida -- pesados, y algunos contienen personas reales
+# identificables (estudiantes del laboratorio). No deben subirse al repo publico.
+*.mp4
+*.mov
+*.avi
+*.mkv
+
+# Pesos entrenados -- pesados y entrenados con datos privados
+models/*.pt
+
+# Modelo COCO preentrenado para trackeo de personas -- Ultralytics lo
+# descarga solo (GitHub Releases oficiales) la primera vez que se corre,
+# no hace falta subirlo al repo
+yolo11n.pt
+
+# Carpetas generadas por la interfaz web -- videos subidos por el usuario,
+# videos anotados de salida, y reportes por persona (pueden contener datos
+# identificables de personas reales, ademas de ser pesadas)
+uploads/
+salidas/
+reportes/
+
+# Entorno virtual / cache Python
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+
+# Secretos (si se agrega alguno mas adelante)
+.env
+.env.local

@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BPH-YOLO — Panel de Despliegue (Fase 2)</title>
+<style>
+  :root {
+    --guinda: #7C1946;
+    --guinda-claro: #A83E5D;
+    --dorado: #C6A664;
+    --bg: #17141a;
+    --bg-panel: #201c24;
+    --bg-inset: #2a2530;
+    --border: #3a3440;
+    --text: #f2eef4;
+    --muted: #a89db0;
+    --ok: #4ade80;
+    --warn: #fb923c;
+    --crit: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "Segoe UI", system-ui, sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  header {
+    background: linear-gradient(135deg, var(--guinda), var(--guinda-claro));
+    padding: 18px 24px; display: flex; align-items: center; gap: 14px;
+  }
+  header h1 { font-size: 1.15rem; margin: 0; }
+  header p { margin: 2px 0 0; font-size: .78rem; color: rgba(255,255,255,.8); }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px; }
+
+  .card {
+    background: var(--bg-panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 18px; margin-bottom: 18px;
+  }
+  .card h2 { font-size: .95rem; margin: 0 0 12px; color: var(--dorado); }
+
+  select, input[type=file], button {
+    font-family: inherit; font-size: .85rem;
+    background: var(--bg-inset); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
+  }
+  button {
+    cursor: pointer; font-weight: 600; transition: filter .15s;
+    background: var(--guinda);
+  }
+  button:hover:not(:disabled) { filter: brightness(1.15); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.secondary { background: var(--bg-inset); }
+  button.gold { background: var(--dorado); color: #2a1f10; }
+
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+  .tab-btn {
+    background: var(--bg-inset); border-radius: 8px 8px 0 0; padding: 10px 18px;
+    border-bottom: 3px solid transparent;
+  }
+  .tab-btn.active { border-bottom-color: var(--dorado); color: var(--dorado); }
+  .tab-content { display: none; }
+  .tab-content.active { display: block; }
+
+  .row { display: flex; gap: 16px; flex-wrap: wrap; }
+  .col { flex: 1; min-width: 280px; }
+
+  #video-wrap {
+    position: relative; background: #000; border-radius: 10px;
+    overflow: hidden; aspect-ratio: 16/9; max-width: 100%;
+  }
+  #video-wrap video, #video-wrap canvas {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  }
+  #video-wrap video { object-fit: cover; }
+
+  .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+  .stat-tile { background: var(--bg-inset); border-radius: 8px; padding: 10px; text-align: center; }
+  .stat-tile .val { font-size: 1.4rem; font-weight: 800; }
+  .stat-tile .label { font-size: .68rem; color: var(--muted); }
+
+  #status-line { font-size: .82rem; color: var(--muted); margin: 10px 0; }
+  #status-line.running { color: var(--ok); }
+  #status-line.error { color: var(--crit); }
+
+  #critical-banner {
+    display: none; background: rgba(248,113,113,.15); border: 1px solid var(--crit);
+    color: var(--crit); border-radius: 8px; padding: 10px 14px; font-weight: 700;
+    margin-bottom: 12px; animation: pulse 1s infinite alternate;
+  }
+  @keyframes pulse { from { opacity: .7; } to { opacity: 1; } }
+
+  #detection-feed { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column-reverse; gap: 4px; }
+  .det-pill { padding: 6px 10px; border-radius: 6px; font-size: .78rem; border-left: 3px solid transparent; background: var(--bg-inset); }
+  .det-pill.violation { border-color: var(--crit); }
+  .det-pill.compliance { border-color: var(--ok); }
+  .det-pill.critical { border-color: var(--crit); background: rgba(248,113,113,.12); font-weight: 700; }
+
+  progress { width: 100%; height: 10px; border-radius: 6px; }
+
+  .links a { color: var(--dorado); display: block; margin: 4px 0; font-size: .85rem; }
+  .model-badge { font-size: .7rem; padding: 3px 10px; border-radius: 20px; background: var(--bg-inset); }
+  .model-badge.ok { background: rgba(74,222,128,.18); color: var(--ok); }
+  .model-badge.demo { background: rgba(251,146,60,.18); color: var(--warn); }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>BPH-YOLO — Panel de Despliegue (Fase 2)</h1>
+    <p>Trackeo de personas + detección de inocuidad — solo detección, sin entrenamiento</p>
+  </div>
+</header>
+
+<main>
+
+  <div class="card">
+    <h2>1. Modelo BPH a usar</h2>
+    <div class="row" style="align-items:center;">
+      <select id="sel-model">
+        <option value="yolov8s">YOLOv8-s (mejor balance velocidad/precisión)</option>
+        <option value="yolo11m">YOLO11-m</option>
+        <option value="yolo26m">YOLO26-m (mejor precisión absoluta)</option>
+      </select>
+      <span id="model-badge" class="model-badge">verificando…</span>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <div class="tab-btn active" data-tab="live">Cámara en vivo</div>
+    <div class="tab-btn" data-tab="upload">Subir video</div>
+  </div>
+
+  <!-- ── TAB: cámara en vivo ─────────────────────────────────────────── -->
+  <div class="tab-content active" id="tab-live">
+    <div class="card">
+      <h2>2. Detección en vivo (pide acceso a la cámara de este dispositivo)</h2>
+      <p style="font-size:.78rem;color:var(--muted);">
+        Si abres esta página desde el navegador de tu celular, el navegador pedirá
+        acceso a la cámara del celular — no a la de esta computadora.
+      </p>
+
+      <div id="critical-banner">⚠ Incumplimiento crítico detectado</div>
+      <div id="status-line">Presiona "Iniciar cámara" para comenzar.</div>
+
+      <div class="row">
+        <div class="col">
+          <div id="video-wrap">
+            <video id="cam-video" autoplay muted playsinline></video>
+            <canvas id="det-canvas"></canvas>
+          </div>
+          <div class="stat-grid">
+            <div class="stat-tile"><div class="val" id="m-frames">0</div><div class="label">Cuadros</div></div>
+            <div class="stat-tile"><div class="val" id="m-active">0</div><div class="label">Personas activas</div></div>
+            <div class="stat-tile"><div class="val" id="m-total">0</div><div class="label">Total histórico</div></div>
+          </div>
+          <div style="margin-top:12px;display:flex;gap:8px;">
+            <button id="btn-start-live">Iniciar cámara</button>
+            <button id="btn-stop-live" class="secondary" disabled>Detener</button>
+          </div>
+        </div>
+        <div class="col">
+          <h2 style="font-size:.85rem;">Detecciones recientes</h2>
+          <div id="detection-feed"></div>
+          <div id="live-reports" class="links"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── TAB: subir video ────────────────────────────────────────────── -->
+  <div class="tab-content" id="tab-upload">
+    <div class="card">
+      <h2>2. Subir un video grabado para procesar</h2>
+      <div class="row" style="align-items:center;">
+        <input type="file" id="file-input" accept="video/*">
+        <button id="btn-upload">Subir y procesar</button>
+      </div>
+      <div id="upload-status" style="margin-top:14px;"></div>
+      <progress id="upload-progress" value="0" max="100" style="display:none;"></progress>
+      <div id="upload-links" class="links" style="margin-top:12px;"></div>
+    </div>
+  </div>
+
+</main>
+
+<script>
+/* ── Tabs ─────────────────────────────────────────────────────────── */
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".tab-content").forEach(c => c.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+  });
+});
+
+/* ── Estado de modelos disponibles ───────────────────────────────────── */
+async function checkModels() {
+  const badge = document.getElementById("model-badge");
+  const sel = document.getElementById("sel-model");
+  try {
+    const r = await fetch("/api/models");
+    const disponibles = await r.json();
+    const actual = sel.value;
+    if (disponibles[actual]) {
+      badge.textContent = "✓ modelo encontrado";
+      badge.className = "model-badge ok";
+    } else {
+      badge.textContent = "⚠ no encontrado — modo demo";
+      badge.className = "model-badge demo";
+    }
+  } catch (e) {
+    badge.textContent = "error verificando modelos";
+  }
+}
+document.getElementById("sel-model").addEventListener("change", checkModels);
+checkModels();
+
+/* ── Modo cámara en vivo ──────────────────────────────────────────────── */
+let ws = null, stream = null, capturing = false, awaitingResponse = false;
+const FPS_TARGET = 5;
+const MIN_INTERVAL_MS = Math.round(1000 / FPS_TARGET);
+let lastSent = 0;
+
+const video = document.getElementById("cam-video");
+const canvas = document.getElementById("det-canvas");
+const ctx = canvas.getContext("2d");
+const offCanvas = document.createElement("canvas");
+const offCtx = offCanvas.getContext("2d");
+const btnStartLive = document.getElementById("btn-start-live");
+const btnStopLive = document.getElementById("btn-stop-live");
+const statusLine = document.getElementById("status-line");
+const criticalBanner = document.getElementById("critical-banner");
+const feed = document.getElementById("detection-feed");
+
+function setStatus(text, cls) {
+  statusLine.textContent = text;
+  statusLine.className = cls || "";
+}
+
+function drawFrame(persons, detections) {
+  canvas.width = video.videoWidth || canvas.offsetWidth;
+  canvas.height = video.videoHeight || canvas.offsetHeight;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  persons.forEach(p => {
+    const [x1n, y1n, x2n, y2n] = p.bbox_norm;
+    const x1 = x1n * canvas.width, y1 = y1n * canvas.height;
+    const w = (x2n - x1n) * canvas.width, h = (y2n - y1n) * canvas.height;
+    ctx.strokeStyle = "#60a5fa";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x1, y1, w, h);
+    ctx.fillStyle = "#60a5fa";
+    ctx.font = "bold 12px Segoe UI";
+    ctx.fillText(`Persona #${p.track_id}`, x1 + 2, y1 - 6);
+  });
+
+  let huboCritico = false;
+  detections.forEach(d => {
+    const [x1n, y1n, x2n, y2n] = d.bbox_norm;
+    const x1 = x1n * canvas.width, y1 = y1n * canvas.height;
+    const w = (x2n - x1n) * canvas.width, h = (y2n - y1n) * canvas.height;
+    ctx.strokeStyle = d.color || "#888";
+    ctx.lineWidth = d.is_critical ? 3 : 1.5;
+    ctx.strokeRect(x1, y1, w, h);
+    const label = `${d.display_name}${d.track_id !== null ? " (P#" + d.track_id + ")" : ""} ${(d.confidence*100).toFixed(0)}%`;
+    ctx.font = "11px Segoe UI";
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = d.color || "#888";
+    ctx.fillRect(x1, y1 - 16, tw + 6, 16);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(label, x1 + 3, y1 - 4);
+    if (d.is_critical) huboCritico = true;
+  });
+
+  criticalBanner.style.display = huboCritico ? "block" : "none";
+
+  detections.slice(-4).forEach(d => {
+    const pill = document.createElement("div");
+    pill.className = "det-pill " + (d.is_critical ? "critical" : d.is_violation ? "violation" : "compliance");
+    pill.textContent = `${d.display_name} — ${(d.confidence*100).toFixed(0)}%`;
+    feed.prepend(pill);
+  });
+  while (feed.children.length > 40) feed.lastChild.remove();
+}
+
+function openWS() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws/live`);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: "start", model: document.getElementById("sel-model").value }));
+  };
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.type === "started") {
+      setStatus(msg.model_ready ? "Sesión activa — modelo BPH cargado" : "Sesión activa — MODO DEMO (modelo no encontrado)", "running");
+      capturing = true;
+      sendFrameIfReady();
+    } else if (msg.type === "detections") {
+      drawFrame(msg.persons || [], msg.detections || []);
+      document.getElementById("m-frames").textContent = msg.stats.frames;
+      document.getElementById("m-active").textContent = msg.stats.active_tracks;
+      document.getElementById("m-total").textContent = msg.stats.total_tracks;
+      awaitingResponse = false;
+      sendFrameIfReady();
+    } else if (msg.type === "stopped") {
+      setStatus("Sesión finalizada.", "");
+      const div = document.getElementById("live-reports");
+      div.innerHTML = "<b>Reportes generados:</b>";
+      (msg.reports || []).forEach(r => {
+        div.innerHTML += `<div>${r}</div>`;
+      });
+    }
+  };
+  ws.onerror = () => setStatus("Error de conexión WebSocket", "error");
+  ws.onclose = () => { capturing = false; };
+}
+
+function sendFrameIfReady() {
+  if (!capturing || awaitingResponse || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const elapsed = performance.now() - lastSent;
+  if (elapsed < MIN_INTERVAL_MS) {
+    setTimeout(sendFrameIfReady, MIN_INTERVAL_MS - elapsed);
+    return;
+  }
+  offCanvas.width = video.videoWidth;
+  offCanvas.height = video.videoHeight;
+  offCtx.drawImage(video, 0, 0);
+  const dataUrl = offCanvas.toDataURL("image/jpeg", 0.7);
+  awaitingResponse = true;
+  lastSent = performance.now();
+  ws.send(JSON.stringify({ type: "frame", data: dataUrl }));
+}
+
+btnStartLive.addEventListener("click", async () => {
+  btnStartLive.disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    video.srcObject = stream;
+    await new Promise(r => video.onloadedmetadata = r);
+  } catch (e) {
+    setStatus("Sin acceso a la cámara: " + e.message, "error");
+    btnStartLive.disabled = false;
+    return;
+  }
+  btnStopLive.disabled = false;
+  openWS();
+});
+
+btnStopLive.addEventListener("click", () => {
+  capturing = false;
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "stop" }));
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  btnStartLive.disabled = false;
+  btnStopLive.disabled = true;
+});
+
+/* ── Modo subir video ─────────────────────────────────────────────────── */
+document.getElementById("btn-upload").addEventListener("click", async () => {
+  const fileInput = document.getElementById("file-input");
+  if (!fileInput.files.length) { alert("Selecciona un video primero."); return; }
+
+  const formData = new FormData();
+  formData.append("file", fileInput.files[0]);
+  formData.append("model", document.getElementById("sel-model").value);
+
+  document.getElementById("upload-status").textContent = "Subiendo video...";
+  const r = await fetch("/api/upload", { method: "POST", body: formData });
+  const { job_id } = await r.json();
+
+  document.getElementById("upload-status").textContent = "Procesando...";
+  document.getElementById("upload-progress").style.display = "block";
+  pollStatus(job_id);
+});
+
+async function pollStatus(jobId) {
+  const r = await fetch(`/api/status/${jobId}`);
+  const job = await r.json();
+  document.getElementById("upload-progress").value = job.progress || 0;
+
+  if (job.status === "processing") {
+    document.getElementById("upload-status").textContent = `Procesando... ${job.progress}%`;
+    setTimeout(() => pollStatus(jobId), 1500);
+  } else if (job.status === "done") {
+    document.getElementById("upload-status").textContent = "¡Listo!";
+    const links = document.getElementById("upload-links");
+    links.innerHTML = `<a href="/api/download/video/${jobId}">Descargar video anotado</a>`;
+    (job.reports || []).forEach(r => {
+      links.innerHTML += `<a href="/api/download/reporte/${jobId}/${r}">Descargar ${r}</a>`;
+    });
+  } else if (job.status === "error") {
+    document.getElementById("upload-status").textContent = "Error: " + job.error;
+  }
+}
+</script>
+</body>
+</html>

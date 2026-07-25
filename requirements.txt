@@ -1,0 +1,26 @@
+# Requisitos para el proyecto de despliegue BPH-YOLO (Fase 2: trackeo +
+# interfaz web). La GPU es OPCIONAL -- todo el código detecta automáticamente
+# si hay una NVIDIA disponible y usa CPU si no la hay (ver --device auto).
+#
+# Instalación:
+#   pip install -r requirements.txt
+#
+# NOTA sobre PyTorch (torch):
+#   El paquete "torch" de PyPI instala por defecto la versión CPU-only, que
+#   funciona en cualquier máquina sin configuración extra. Si esta
+#   computadora SÍ tiene GPU NVIDIA y quieres aprovecharla, instala torch
+#   por separado ANTES de correr este archivo, usando el índice de PyTorch
+#   que corresponda a tu versión de CUDA, por ejemplo (CUDA 12.4):
+#     pip install torch --index-url https://download.pytorch.org/whl/cu124
+#   Consulta la version exacta de CUDA disponible y el comando correspondiente
+#   en https://pytorch.org/get-started/locally/
+
+torch>=2.2
+ultralytics>=8.3
+opencv-python>=4.9
+numpy>=1.26
+
+# Interfaz web (Fase 2 -- panel de configuración/detección)
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
