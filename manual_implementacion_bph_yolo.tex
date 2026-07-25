@@ -1,0 +1,425 @@
+\documentclass[11pt,letterpaper]{article}
+
+% ============================================================
+% Manual de Implementación — Metodología BPH-YOLO
+% Guía genérica y reproducible, sin datos ni credenciales del
+% proyecto original. Pensado para que un tercero pueda adaptar
+% el mismo protocolo a su propio dominio de clases y dataset.
+% ============================================================
+
+\usepackage[utf8]{inputenc}
+\usepackage[spanish]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    urlcolor=blue!60!black,
+    citecolor=blue!60!black,
+    pdftitle={Manual de Implementación — Metodología BPH-YOLO},
+    pdfauthor={María de la Luz López González, Daniela Lara Martínez, Jocelyn Soria Lesso}
+}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    backgroundcolor=\color{gray!8},
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    keywordstyle=\color{blue!70!black},
+    commentstyle=\color{green!40!black},
+    stringstyle=\color{orange!70!black},
+    showstringspaces=false,
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{Manual de Implementación — BPH-YOLO}
+\fancyhead[R]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\title{Manual de Implementación\\[4pt]
+\large Metodología BPH-YOLO: detección de cumplimiento normativo\\
+mediante visión por computadora}
+\author{María de la Luz López González$^{1*}$ \and Daniela Lara Martínez$^1$ \and Jocelyn Soria Lesso$^1$\\[6pt]
+\small $^1$Universidad de Guanajuato \\
+\small $^*$Autora de correspondencia}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Este manual describe, de forma genérica y reproducible, el protocolo metodológico
+utilizado en el proyecto BPH-YOLO para construir un sistema de detección
+automatizada de cumplimiento normativo mediante visión por computadora. El
+objetivo es que un equipo con un dominio de aplicación distinto (otra
+normativa, otro conjunto de clases, otro entorno físico) pueda adaptar el
+mismo protocolo a su propio caso de uso. Este documento \textbf{no incluye}
+el dataset anotado del proyecto original, los pesos de los modelos
+entrenados, credenciales de acceso a servicios en la nube, ni conteos
+específicos de anotaciones — solo el patrón metodológico, las fórmulas de
+evaluación, y fragmentos de código genéricos ilustrativos. El código
+completo del módulo de despliegue (Fase 2: trackeo de personas) está
+disponible públicamente en
+\url{https://github.com/mokona66-freenbecky/bph-yolo-tracking}.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{Alcance y requisitos previos}
+% ============================================================
+
+\subsection{A quién está dirigido este manual}
+A cualquier equipo que quiera construir un sistema de detección de
+cumplimiento normativo (inocuidad alimentaria, seguridad industrial,
+protocolos de laboratorio, etc.) usando detección de objetos por
+transferencia de aprendizaje, con un protocolo experimental que permita
+justificar con evidencia —no solo con intuición— las decisiones de diseño
+del sistema.
+
+\subsection{Requisitos de software}
+\begin{itemize}[nosep]
+    \item Python $\geq 3.10$
+    \item PyTorch $\geq 2.2$ (con soporte CUDA opcional; el protocolo
+          funciona en CPU, solo cambia el tiempo de cómputo)
+    \item Ultralytics $\geq 8.3$ (entrenamiento e inferencia YOLO)
+    \item OpenCV $\geq 4.10$ (procesamiento de fotogramas)
+    \item SciPy $\geq 1.14$ (pruebas estadísticas: Wilcoxon, Friedman)
+    \item Una base de datos con control de versiones para las anotaciones
+          (el proyecto original usó PostgreSQL vía Supabase; cualquier base
+          de datos relacional con soporte de \emph{soft-delete} sirve igual)
+\end{itemize}
+
+\subsection{Requisitos de hardware}
+Una GPU acelera considerablemente el entrenamiento, pero \textbf{no es
+obligatoria}: el protocolo completo puede ejecutarse en CPU con tiempos de
+cómputo mayores. Se recomienda detectar el dispositivo disponible en tiempo
+de ejecución en vez de asumirlo:
+
+\begin{lstlisting}[language=Python, caption={Selección de dispositivo, GPU opcional}]
+import torch
+
+def resolver_dispositivo(preferencia: str = "auto") -> str:
+    cuda_disponible = torch.cuda.is_available()
+    if preferencia == "auto":
+        return "cuda" if cuda_disponible else "cpu"
+    if preferencia == "cuda" and not cuda_disponible:
+        return "cpu"  # fallback silencioso, nunca forzar un error
+    return preferencia
+\end{lstlisting}
+
+\newpage
+% ============================================================
+\section{Paso 1 — Definición de la taxonomía de clases}
+% ============================================================
+
+Antes de anotar una sola imagen, se recomienda formalizar la taxonomía de
+clases como una estructura de datos explícita, no como una lista suelta de
+nombres. Esto permite asociar a cada clase su justificación normativa, su
+nivel de riesgo y su acción correctiva desde el diseño, en vez de
+documentarlo por separado y correr el riesgo de que quede desactualizado.
+
+\begin{lstlisting}[language=Python, caption={Patrón de definición de clases (genérico)}]
+from dataclasses import dataclass
+from enum import Enum
+
+class RiskLevel(str, Enum):
+    LOW = "bajo"; MEDIUM = "medio"; HIGH = "alto"
+
+class ClassType(str, Enum):
+    COMPLIANCE = "cumplimiento"
+    VIOLATION  = "incumplimiento"
+
+@dataclass
+class DetectionClass:
+    id: int
+    name: str                  # identificador interno, snake_case
+    display_name: str          # nombre para mostrar al usuario
+    type: ClassType
+    risk: RiskLevel
+    corrective_action: str     # que debe hacer el operario si se detecta
+    critical: bool = False     # riesgo alto de incumplimiento grave
+    norm_reference: str = ""   # articulo/clausula de la norma aplicable
+
+    @property
+    def is_violation(self) -> bool:
+        return self.type == ClassType.VIOLATION
+\end{lstlisting}
+
+Cada dominio de aplicación tendrá su propio conjunto de clases; lo que se
+recomienda mantener es la \emph{estructura}: cada clase debe declarar
+explícitamente su justificación normativa y su acción correctiva, no solo
+su nombre. Un ejemplo de implementación completa (17 clases de inocuidad
+alimentaria, alineadas a NOM-251-SSA1-2009 e ISO 22000) está disponible en
+el repositorio público mencionado en el resumen.
+
+\newpage
+% ============================================================
+\section{Paso 2 — Pipeline de anotación sin fuga de datos}
+% ============================================================
+
+\subsection{Formato de anotación}
+Se recomienda el formato estándar de la familia YOLO: cada caja
+delimitadora se almacena como la tupla $(c, x_c, y_c, w, h)$, con
+coordenadas de centro, ancho y alto expresadas como fracción de las
+dimensiones de la imagen — esto hace que las anotaciones sean
+independientes de la resolución original de captura.
+
+\subsection{Versionado por \emph{soft-delete}}
+Para evitar que un fallo de escritura deje una imagen sin anotaciones
+activas, cada reedición de una anotación existente debe marcarse como
+obsoleta \textbf{solo después} de confirmar que la nueva versión se
+insertó correctamente — nunca borrar primero y escribir después.
+
+\subsection{Partición entrenamiento/prueba sin fuga de información}
+Si las imágenes provienen, aunque sea parcialmente, de fotogramas de video,
+\textbf{nunca particionar por imagen individual}. Fotogramas consecutivos
+del mismo clip están altamente correlacionados (misma persona, mismo fondo,
+segundos de diferencia); repartirlos de forma independiente entre
+entrenamiento y prueba infla artificialmente las métricas de validación.
+
+\begin{lstlisting}[language=Python, caption={Particion por grupo de origen}]
+import random
+
+def particionar_por_grupo(fotos, fraccion_prueba, semilla):
+    """Agrupa por origen (ej. nombre de video) antes de partir, para que
+    ningun grupo quede repartido entre entrenamiento y prueba."""
+    grupos = {}
+    for foto in fotos:
+        clave = obtener_grupo_origen(foto)  # p.ej. nombre del video
+        grupos.setdefault(clave, []).append(foto)
+
+    claves = sorted(grupos.keys())
+    rng = random.Random(semilla)
+    rng.shuffle(claves)
+
+    objetivo = round(len(fotos) * fraccion_prueba)
+    prueba = []
+    for clave in claves:
+        if prueba and len(prueba) >= objetivo:
+            break
+        prueba.extend(grupos[clave])
+    return prueba
+\end{lstlisting}
+
+\textbf{El examen de prueba, una vez creado, se congela.} Se guarda su
+identificador en disco y se reutiliza en todas las corridas futuras —
+nunca se recalcula, para que ninguna comparación entre experimentos cambie
+el instrumento de medición a mitad de camino.
+
+\newpage
+% ============================================================
+\section{Paso 3 — Entrenamiento por transferencia}
+% ============================================================
+
+Se recomienda partir siempre de pesos preentrenados en un dataset genérico
+de gran escala (por ejemplo, COCO; Lin et al., 2014) y ajustar
+(\emph{fine-tuning}) sobre el dominio específico, en vez de entrenar desde
+cero — esto reduce drásticamente la cantidad de datos propios necesarios
+para alcanzar un desempeño razonable.
+
+\subsection{Configuración base recomendada}
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}ll@{}}
+\toprule
+Hiperparámetro & Valor recomendado \\
+\midrule
+Resolución de entrada (imgsz) & 640--960 px (mayor si hay objetos pequeños) \\
+Épocas máximas & 50, con \emph{early stopping} a 15 sin mejora \\
+Tamaño de lote (batch) & 8--16, según memoria disponible \\
+Optimizador & AdamW (automático en Ultralytics) \\
+Semilla & fija, documentada, igual en todas las corridas comparables \\
+\bottomrule
+\end{tabular}
+\caption{Punto de partida razonable; ajustar según el dominio.}
+\end{table}
+
+\newpage
+% ============================================================
+\section{Paso 4 — Diseño experimental replicable}
+% ============================================================
+
+El aporte metodológico central de este proyecto no es un modelo en
+particular, sino un \textbf{protocolo de siete experimentos} que aísla,
+uno a la vez, cada variable que puede explicar el desempeño de un sistema
+de detección con clases desbalanceadas. Se recomienda replicar esta misma
+secuencia de preguntas, adaptada al dominio propio:
+
+\begin{enumerate}[leftmargin=1.5cm, label=\textbf{\Alph*\arabic*.}]
+    \item[\textbf{A1.}] \textbf{Línea base por clase.} ¿Qué tan bien
+        detecta el sistema cada clase, sin ninguna estrategia adicional?
+        Reportar precisión, recall, F1, AP50 y AP50-95 por clase, y
+        comparar el promedio macro contra el ponderado por soporte.
+    \item[\textbf{A2.}] \textbf{Curva de aprendizaje.} Entrenar con
+        fracciones anidadas y crecientes del dataset (p.\,ej. 30/50/70/100\%),
+        siempre contra el mismo examen fijo, para determinar si el
+        desempeño está limitado por volumen de datos.
+    \item[\textbf{A3.}] \textbf{Ablación de ponderación por clase.}
+        Comparar distintos niveles de ponderación de la pérdida por
+        frecuencia inversa de clase, bajo condiciones idénticas.
+    \item[\textbf{A4.}] \textbf{Comparación de arquitecturas.} Entrenar
+        las mismas condiciones con varias arquitecturas/tamaños de modelo,
+        para determinar el mejor equilibrio desempeño-costo.
+    \item[\textbf{B1/B2.}] \textbf{Especialización por representatividad.}
+        Entrenar modelos separados solo con las clases frecuentes (B1) y
+        solo con las raras (B2), para evaluar si especializar ayuda.
+    \item[\textbf{C.}] \textbf{Síntesis: especializar vs.\ ponderar.}
+        Comparar, por clase, el desempeño del sistema completo ponderado
+        (A3) contra el modelo especializado (B2), con una prueba
+        estadística pareada.
+\end{enumerate}
+
+\subsection{Cuantificación del desbalance de clases}
+Antes de decidir si el desbalance amerita una estrategia especial,
+cuantificarlo con al menos dos métricas complementarias:
+
+\begin{align}
+    \text{IR} &= \frac{n_{\max}}{n_{\min}}
+        &&\text{(razón de desbalance; He \& Garcia, 2009)} \\
+    H_{norm} &= \frac{-\sum_{i=1}^{K} p_i \ln(p_i)}{\ln K} \in [0,1]
+        &&\text{(entropía de Shannon normalizada)}
+\end{align}
+
+\noindent donde $n_{\max}$ y $n_{\min}$ son los conteos de la clase más y
+menos representada, $p_i = n_i/N$ es la proporción de la clase $i$, y $K$
+es el número total de clases. El IR por sí solo puede sobreestimar la
+gravedad del desbalance si se concentra en solo un par de clases extremas;
+la entropía normalizada complementa esa lectura considerando la
+distribución completa.
+
+\newpage
+% ============================================================
+\section{Paso 5 — Métricas de evaluación}
+% ============================================================
+
+\subsection{Definiciones base}
+Para una predicción $B_p$ y una anotación de referencia $B_g$:
+\begin{equation}
+    \text{IoU}(B_p, B_g) = \frac{|B_p \cap B_g|}{|B_p \cup B_g|}
+\end{equation}
+Una predicción es verdadero positivo (VP) si $\text{IoU} \geq 0.5$
+(convención de Everingham et al., 2010) y coincide en clase; si no, es
+falso positivo (FP). Toda anotación sin predicción correspondiente es
+falso negativo (FN):
+\begin{equation}
+    P = \frac{VP}{VP+FP}, \qquad R = \frac{VP}{VP+FN}, \qquad
+    F_1 = \frac{2PR}{P+R}
+\end{equation}
+
+\subsection{Precisión promedio}
+\begin{equation}
+    \text{mAP@}[0.5{:}0.95] = \frac{1}{10}\sum_{t \in \{0.50,\ldots,0.95\}} AP_t
+\end{equation}
+El mAP@0.5:0.95 penaliza con mayor severidad la imprecisión de
+localización que el mAP@0.5 único, y es el criterio recomendado para
+seleccionar el mejor punto de entrenamiento (no la última época).
+
+\subsection{Pruebas estadísticas recomendadas}
+\begin{itemize}[nosep]
+    \item \textbf{Correlación de Pearson} entre $\ln(\text{datos de entrenamiento})$
+          y desempeño por clase (Experimento A1/A2).
+    \item \textbf{Prueba de Friedman} para comparar 3+ condiciones medidas
+          sobre las mismas arquitecturas (Experimento A3).
+    \item \textbf{Prueba de Wilcoxon} pareada, como post-hoc de Friedman o
+          para comparar dos condiciones directamente (Experimentos A3, C).
+\end{itemize}
+
+Todas estas pruebas están implementadas en \texttt{scipy.stats} y no
+requieren código propio más allá de organizar los datos en el formato
+esperado.
+
+\newpage
+% ============================================================
+\section{Paso 6 — Despliegue: trackeo y asociación}
+% ============================================================
+
+Para un sistema que además debe identificar \emph{a quién} corresponde
+cada detección (no solo qué se detectó), se recomienda el siguiente patrón
+de dos modelos:
+
+\begin{enumerate}[nosep]
+    \item Un modelo genérico preentrenado (p.\,ej.\ YOLO sobre COCO, clase
+          ``persona'') con un algoritmo de seguimiento multiobjeto
+          (\emph{tracking}) para asignar un identificador persistente a
+          cada individuo en cuadro.
+    \item El modelo especializado del dominio propio (sin capacidad de
+          seguimiento), corrido en paralelo sobre el mismo fotograma.
+    \item Una regla de asociación geométrica (IoU o contención del centro)
+          que vincule cada detección del modelo especializado con el
+          seguimiento de persona correspondiente.
+\end{enumerate}
+
+Este patrón evita tener que reentrenar el modelo del dominio para que
+además aprenda a detectar personas —una tarea genérica que ya resuelven
+bien los modelos preentrenados— y mantiene ambos modelos independientes y
+reemplazables por separado.
+
+\subsection{Implementación de referencia}
+La implementación completa de este patrón —incluyendo interfaz web,
+alerta en tiempo real ante incidentes críticos, y generación automática de
+reportes por individuo— está disponible como código abierto en:
+
+\begin{center}
+\url{https://github.com/mokona66-freenbecky/bph-yolo-tracking}
+\end{center}
+
+\newpage
+% ============================================================
+\section{Consideraciones éticas y de privacidad}
+% ============================================================
+
+\begin{itemize}[nosep]
+    \item El seguimiento de personas debe asignar únicamente un
+          identificador \textbf{anónimo} (p.\,ej.\ un número de
+          \emph{track}); la identidad real de cada persona, si se
+          requiere, debe asignarse manualmente por un responsable humano,
+          nunca mediante reconocimiento facial o biométrico automatizado.
+    \item Cualquier acción correctiva derivada de una detección debe
+          presentarse como \textbf{evidencia de apoyo para que decida un
+          supervisor humano}, nunca como una sanción ejecutada
+          automáticamente por el sistema.
+    \item Si el sistema se usará con datos de personas reales
+          identificables (por ejemplo, estudiantes o empleados), es
+          necesario obtener consentimiento informado y, según la
+          institución, aprobación de un comité de ética, antes de
+          desplegarlo en condiciones reales.
+    \item El repositorio público de referencia excluye deliberadamente el
+          dataset anotado, los modelos entrenados con datos propios, y
+          cualquier credencial de acceso a servicios — solo se publica el
+          código y la metodología, nunca los datos.
+\end{itemize}
+
+\newpage
+% ============================================================
+\section*{Referencias}
+\addcontentsline{toc}{section}{Referencias}
+% ============================================================
+
+\begin{itemize}[nosep, leftmargin=1.2cm]
+    \item[] Everingham, M., Van Gool, L., Williams, C. K. I., Winn, J., \&
+        Zisserman, A. (2010). The PASCAL Visual Object Classes (VOC)
+        Challenge. \emph{International Journal of Computer Vision, 88}(2),
+        303--338.
+    \item[] He, H., \& Garcia, E. A. (2009). Learning from imbalanced
+        data. \emph{IEEE Transactions on Knowledge and Data Engineering,
+        21}(9), 1263--1284.
+    \item[] Lin, T.-Y., Maire, M., Belongie, S., Hays, J., Perona, P.,
+        Ramanan, D., Dollár, P., \& Zitnick, C. L. (2014). Microsoft COCO:
+        Common objects in context. En \emph{Computer Vision -- ECCV 2014}
+        (pp.\ 740--755). Springer.
+\end{itemize}
+
+\end{document}
