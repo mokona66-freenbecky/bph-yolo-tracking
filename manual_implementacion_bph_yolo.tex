@@ -3,7 +3,8 @@
 % ============================================================
 % Manual de Implementación — Metodología BPH-YOLO
 % Guía genérica y reproducible, sin datos ni credenciales del
-% proyecto original. Pensado para que un tercero pueda adaptar
+% proyecto original. Pensado para que un tercero, incluso sin
+% experiencia previa en visión por computadora, pueda adaptar
 % el mismo protocolo a su propio dominio de clases y dataset.
 % ============================================================
 
@@ -17,6 +18,8 @@
 \usepackage{booktabs}
 \usepackage{enumitem}
 \usepackage{fancyhdr}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins,breakable}
 
 \hypersetup{
     colorlinks=true,
@@ -40,6 +43,12 @@
     showstringspaces=false,
 }
 
+\newtcolorbox{cajaconcepto}[1]{
+    colback=blue!4, colframe=blue!40!black, boxrule=0.6pt,
+    fonttitle=\bfseries, title={#1}, breakable, left=6pt, right=6pt,
+    top=4pt, bottom=4pt
+}
+
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{Manual de Implementación — BPH-YOLO}
@@ -59,18 +68,20 @@ mediante visión por computadora}
 
 \begin{abstract}
 \noindent
-Este manual describe, de forma genérica y reproducible, el protocolo metodológico
+Este manual describe, de forma genérica, reproducible y accesible para
+personas nuevas en visión por computadora, el protocolo metodológico
 utilizado en el proyecto BPH-YOLO para construir un sistema de detección
-automatizada de cumplimiento normativo mediante visión por computadora. El
-objetivo es que un equipo con un dominio de aplicación distinto (otra
-normativa, otro conjunto de clases, otro entorno físico) pueda adaptar el
-mismo protocolo a su propio caso de uso. Este documento \textbf{no incluye}
-el dataset anotado del proyecto original, los pesos de los modelos
-entrenados, credenciales de acceso a servicios en la nube, ni conteos
-específicos de anotaciones — solo el patrón metodológico, las fórmulas de
-evaluación, y fragmentos de código genéricos ilustrativos. El código
-completo del módulo de despliegue (Fase 2: trackeo de personas) está
-disponible públicamente en
+automatizada de cumplimiento normativo. El objetivo es que un equipo con
+un dominio de aplicación distinto (otra normativa, otro conjunto de
+clases, otro entorno físico) pueda adaptar el mismo protocolo a su propio
+caso de uso, entendiendo no solo el \emph{qué} sino el \emph{por qué} de
+cada decisión metodológica. Este documento \textbf{no incluye} el dataset
+anotado del proyecto original, los pesos de los modelos entrenados,
+credenciales de acceso a servicios en la nube, ni conteos específicos de
+anotaciones — solo el patrón metodológico, las fórmulas de evaluación, y
+fragmentos de código genéricos ilustrativos. El código completo del
+módulo de despliegue (Fase 2: trackeo de personas) está disponible
+públicamente en
 \url{https://github.com/mokona66-freenbecky/bph-yolo-tracking}.
 \end{abstract}
 
@@ -78,40 +89,105 @@ disponible públicamente en
 \newpage
 
 % ============================================================
+\section{Conceptos básicos}
+% ============================================================
+
+Esta sección introduce, en términos simples, los cuatro conceptos que
+sustentan todo el resto del manual. Si ya tienes experiencia con detección
+de objetos, puedes saltar directamente a la Sección~\ref{sec:alcance}.
+
+\begin{cajaconcepto}{¿Qué es la detección de objetos?}
+A diferencia de la clasificación de imágenes (que responde ``¿qué hay en
+esta imagen?''), la detección de objetos responde dos preguntas a la vez:
+\emph{qué} hay y \emph{dónde} está, dibujando una caja delimitadora
+alrededor de cada objeto encontrado y asignándole una clase. YOLO
+(\emph{You Only Look Once}; Redmon et al., 2016) es una familia de
+arquitecturas que resuelve ambas preguntas en una sola pasada de la red
+neuronal, lo que la hace lo suficientemente rápida para operar en tiempo
+real.
+\end{cajaconcepto}
+
+\begin{cajaconcepto}{¿Qué es la transferencia de aprendizaje?}
+Entrenar una red neuronal desde cero requiere típicamente cientos de
+miles de imágenes. La transferencia de aprendizaje aprovecha que las
+primeras capas de una red ya entrenada en un dataset masivo y genérico
+(como COCO; Lin et al., 2014) aprenden patrones visuales básicos —bordes,
+texturas, formas— que son útiles para \emph{cualquier} tarea de visión,
+no solo la original. Yosinski et al. (2014) demostraron empíricamente que
+estas primeras capas son altamente transferibles entre tareas distintas.
+En la práctica, esto significa partir de un modelo ya entrenado y
+ajustarlo (\emph{fine-tuning}) con un dataset propio, mucho más pequeño,
+en vez de empezar de cero.
+\end{cajaconcepto}
+
+\begin{cajaconcepto}{¿Qué son IoU y mAP?}
+La Intersección sobre Unión (IoU) mide qué tan bien coincide una caja
+predicha por el modelo con la caja real de referencia: es el área donde
+ambas se traslapan, dividida entre el área total que cubren juntas. Un
+IoU de 1.0 es una coincidencia perfecta; un IoU de 0 significa que no se
+tocan en absoluto. El mAP (\emph{mean Average Precision}) resume, en un
+solo número, qué tan bien detecta el modelo \emph{todas} las clases a la
+vez, considerando tanto si encontró los objetos correctos como qué tan
+precisas fueron sus cajas. Se explica con detalle en la
+Sección~\ref{sec:metricas}.
+\end{cajaconcepto}
+
+\begin{cajaconcepto}{¿Qué es el seguimiento (\emph{tracking}) de objetos?}
+Detectar un objeto en un solo fotograma no dice si es ``la misma persona''
+que apareció en el fotograma anterior. El \emph{tracking} resuelve eso:
+le asigna un identificador persistente a cada objeto y lo mantiene
+consistente a lo largo del video, incluso si el objeto se mueve, cambia
+de tamaño en la imagen, o desaparece brevemente detrás de otro objeto
+(oclusión). Se explica con más detalle en la Sección~\ref{sec:despliegue}.
+\end{cajaconcepto}
+
+\newpage
+% ============================================================
 \section{Alcance y requisitos previos}
+\label{sec:alcance}
 % ============================================================
 
 \subsection{A quién está dirigido este manual}
 A cualquier equipo que quiera construir un sistema de detección de
 cumplimiento normativo (inocuidad alimentaria, seguridad industrial,
-protocolos de laboratorio, etc.) usando detección de objetos por
-transferencia de aprendizaje, con un protocolo experimental que permita
-justificar con evidencia —no solo con intuición— las decisiones de diseño
-del sistema.
+protocolos de laboratorio, uso de equipo de protección, etc.) usando
+detección de objetos por transferencia de aprendizaje, con un protocolo
+experimental que permita justificar con evidencia estadística —no solo
+con intuición— las decisiones de diseño del sistema. No se asume
+experiencia previa en aprendizaje profundo, aunque sí conocimientos
+básicos de programación en Python.
 
 \subsection{Requisitos de software}
 \begin{itemize}[nosep]
     \item Python $\geq 3.10$
-    \item PyTorch $\geq 2.2$ (con soporte CUDA opcional; el protocolo
-          funciona en CPU, solo cambia el tiempo de cómputo)
-    \item Ultralytics $\geq 8.3$ (entrenamiento e inferencia YOLO)
-    \item OpenCV $\geq 4.10$ (procesamiento de fotogramas)
-    \item SciPy $\geq 1.14$ (pruebas estadísticas: Wilcoxon, Friedman)
-    \item Una base de datos con control de versiones para las anotaciones
-          (el proyecto original usó PostgreSQL vía Supabase; cualquier base
-          de datos relacional con soporte de \emph{soft-delete} sirve igual)
+    \item PyTorch $\geq 2.2$ (Paszke et al., 2019) — el motor de cómputo
+          sobre el que corre todo lo demás; soporta GPU de forma opcional.
+    \item Ultralytics $\geq 8.3$ — biblioteca que implementa las
+          arquitecturas YOLO (entrenamiento, inferencia y seguimiento) con
+          una interfaz de alto nivel, sin necesidad de escribir la
+          arquitectura de red desde cero.
+    \item OpenCV $\geq 4.10$ — lectura, escritura y manipulación de
+          imágenes y video.
+    \item SciPy $\geq 1.14$ — pruebas estadísticas (Wilcoxon, Friedman)
+          usadas en el diseño experimental.
+    \item Una base de datos con control de versiones para las anotaciones.
+          El proyecto original usó PostgreSQL vía Supabase; cualquier base
+          de datos relacional con soporte de \emph{soft-delete} (marcar
+          como obsoleto en vez de borrar) sirve igual.
 \end{itemize}
 
 \subsection{Requisitos de hardware}
-Una GPU acelera considerablemente el entrenamiento, pero \textbf{no es
-obligatoria}: el protocolo completo puede ejecutarse en CPU con tiempos de
-cómputo mayores. Se recomienda detectar el dispositivo disponible en tiempo
-de ejecución en vez de asumirlo:
+Una GPU acelera considerablemente el entrenamiento (de horas a minutos por
+corrida, típicamente), pero \textbf{no es obligatoria}: el protocolo
+completo puede ejecutarse en CPU con tiempos de cómputo mayores. Se
+recomienda detectar el dispositivo disponible en tiempo de ejecución en
+vez de asumirlo, para que el mismo código funcione en cualquier máquina:
 
 \begin{lstlisting}[language=Python, caption={Selección de dispositivo, GPU opcional}]
 import torch
 
 def resolver_dispositivo(preferencia: str = "auto") -> str:
+    """Nunca falla por falta de GPU -- si no hay, usa CPU en silencio."""
     cuda_disponible = torch.cuda.is_available()
     if preferencia == "auto":
         return "cuda" if cuda_disponible else "cpu"
@@ -127,9 +203,12 @@ def resolver_dispositivo(preferencia: str = "auto") -> str:
 
 Antes de anotar una sola imagen, se recomienda formalizar la taxonomía de
 clases como una estructura de datos explícita, no como una lista suelta de
-nombres. Esto permite asociar a cada clase su justificación normativa, su
-nivel de riesgo y su acción correctiva desde el diseño, en vez de
-documentarlo por separado y correr el riesgo de que quede desactualizado.
+nombres. Esta decisión, aparentemente menor, tiene un impacto grande en la
+mantenibilidad del proyecto: si la justificación normativa y la acción
+correctiva de cada clase viven \emph{dentro del código} (en vez de en un
+documento aparte que puede desactualizarse sin que nadie lo note), toda la
+aplicación —interfaz de anotación, reportes, alertas— puede generarse
+automáticamente a partir de una sola fuente de verdad.
 
 \begin{lstlisting}[language=Python, caption={Patrón de definición de clases (genérico)}]
 from dataclasses import dataclass
@@ -158,12 +237,20 @@ class DetectionClass:
         return self.type == ClassType.VIOLATION
 \end{lstlisting}
 
+\subsection{Por qué esta estructura, y no una lista de nombres}
+Con esta estructura, preguntas como ``¿cuáles son las clases críticas?''
+o ``¿qué debe hacer un supervisor si se detecta esta clase?'' se
+responden con una línea de código (\texttt{[c for c in clases if
+c.critical]}), no revisando manualmente una tabla externa. Esto también
+hace posible generar automáticamente reportes de auditoría con la acción
+correctiva correcta para cada incumplimiento, sin duplicar esa
+información en varios lugares del sistema (ver Sección~\ref{sec:despliegue}).
+
 Cada dominio de aplicación tendrá su propio conjunto de clases; lo que se
-recomienda mantener es la \emph{estructura}: cada clase debe declarar
-explícitamente su justificación normativa y su acción correctiva, no solo
-su nombre. Un ejemplo de implementación completa (17 clases de inocuidad
-alimentaria, alineadas a NOM-251-SSA1-2009 e ISO 22000) está disponible en
-el repositorio público mencionado en el resumen.
+recomienda mantener es la \emph{estructura}. Un ejemplo de implementación
+completa (17 clases de inocuidad alimentaria, alineadas a
+NOM-251-SSA1-2009 e ISO 22000) está disponible en el repositorio público
+mencionado en el resumen.
 
 \newpage
 % ============================================================
@@ -174,23 +261,41 @@ el repositorio público mencionado en el resumen.
 Se recomienda el formato estándar de la familia YOLO: cada caja
 delimitadora se almacena como la tupla $(c, x_c, y_c, w, h)$, con
 coordenadas de centro, ancho y alto expresadas como fracción de las
-dimensiones de la imagen — esto hace que las anotaciones sean
-independientes de la resolución original de captura.
+dimensiones de la imagen (valores entre 0 y 1). Esto hace que las
+anotaciones sean independientes de la resolución original de captura: la
+misma anotación sirve sin cambios si la imagen se redimensiona.
+
+Para la herramienta de anotación en sí, no es necesario construir una
+desde cero: existen alternativas de código abierto ampliamente usadas,
+como CVAT, LabelImg o Roboflow, que ya exportan directamente al formato
+YOLO. El proyecto original construyó una herramienta propia (canvas HTML5
+interactivo) para integrar el flujo de trabajo con la base de datos de
+control de versiones descrita abajo, pero esto es una decisión de
+conveniencia, no un requisito metodológico.
 
 \subsection{Versionado por \emph{soft-delete}}
 Para evitar que un fallo de escritura deje una imagen sin anotaciones
 activas, cada reedición de una anotación existente debe marcarse como
 obsoleta \textbf{solo después} de confirmar que la nueva versión se
-insertó correctamente — nunca borrar primero y escribir después.
+insertó correctamente — nunca borrar primero y escribir después. Esto es
+especialmente importante en un proyecto donde varias personas anotan en
+paralelo: un error de red a mitad de una actualización no debe dejar una
+imagen sin ninguna anotación válida.
 
 \subsection{Partición entrenamiento/prueba sin fuga de información}
-Si las imágenes provienen, aunque sea parcialmente, de fotogramas de video,
-\textbf{nunca particionar por imagen individual}. Fotogramas consecutivos
-del mismo clip están altamente correlacionados (misma persona, mismo fondo,
-segundos de diferencia); repartirlos de forma independiente entre
-entrenamiento y prueba infla artificialmente las métricas de validación.
+\label{subsec:particion}
+Si las imágenes provienen, aunque sea parcialmente, de fotogramas de
+video, \textbf{nunca particionar por imagen individual}. Fotogramas
+consecutivos del mismo clip están altamente correlacionados —misma
+persona, mismo fondo, apenas fracciones de segundo de diferencia—;
+repartirlos de forma independiente entre entrenamiento y prueba infla
+artificialmente las métricas de validación, porque el modelo
+efectivamente ``ve'' en entrenamiento una imagen casi idéntica a la que
+luego se usa para evaluarlo. Este es uno de los errores metodológicos más
+comunes, y más fáciles de pasar por alto, en proyectos de detección sobre
+video.
 
-\begin{lstlisting}[language=Python, caption={Particion por grupo de origen}]
+\begin{lstlisting}[language=Python, caption={Partición por grupo de origen}]
 import random
 
 def particionar_por_grupo(fotos, fraccion_prueba, semilla):
@@ -202,8 +307,8 @@ def particionar_por_grupo(fotos, fraccion_prueba, semilla):
         grupos.setdefault(clave, []).append(foto)
 
     claves = sorted(grupos.keys())
-    rng = random.Random(semilla)
-    rng.shuffle(claves)
+    rng = random.Random(semilla)   # semilla fija: la particion es
+    rng.shuffle(claves)            # reproducible entre corridas
 
     objetivo = round(len(fotos) * fraccion_prueba)
     prueba = []
@@ -215,9 +320,11 @@ def particionar_por_grupo(fotos, fraccion_prueba, semilla):
 \end{lstlisting}
 
 \textbf{El examen de prueba, una vez creado, se congela.} Se guarda su
-identificador en disco y se reutiliza en todas las corridas futuras —
-nunca se recalcula, para que ninguna comparación entre experimentos cambie
-el instrumento de medición a mitad de camino.
+identificador en disco (por ejemplo, como una lista de nombres de archivo
+en un \texttt{.json}) y se reutiliza en todas las corridas futuras —nunca
+se recalcula, ni siquiera si el dataset crece con nuevas anotaciones—,
+para que ninguna comparación entre experimentos cambie el instrumento de
+medición a mitad de camino.
 
 \newpage
 % ============================================================
@@ -225,27 +332,37 @@ el instrumento de medición a mitad de camino.
 % ============================================================
 
 Se recomienda partir siempre de pesos preentrenados en un dataset genérico
-de gran escala (por ejemplo, COCO; Lin et al., 2014) y ajustar
-(\emph{fine-tuning}) sobre el dominio específico, en vez de entrenar desde
-cero — esto reduce drásticamente la cantidad de datos propios necesarios
-para alcanzar un desempeño razonable.
+de gran escala —COCO (Lin et al., 2014) es el estándar de facto para
+detección de objetos— y ajustar (\emph{fine-tuning}) sobre el dominio
+específico, en vez de entrenar desde cero. Como se explicó en la
+Sección~\ref{sec:alcance}, esto reduce drásticamente la cantidad de datos
+propios necesarios para alcanzar un desempeño razonable, porque las
+primeras capas de la red ya ``saben ver'' formas y texturas genéricas
+(Yosinski et al., 2014); el ajuste solo necesita enseñarle al modelo a
+reconocer las clases específicas del dominio nuevo.
 
 \subsection{Configuración base recomendada}
 \begin{table}[h]
 \centering
-\begin{tabular}{@{}ll@{}}
+\begin{tabular}{@{}lll@{}}
 \toprule
-Hiperparámetro & Valor recomendado \\
+Hiperparámetro & Valor recomendado & Por qué \\
 \midrule
-Resolución de entrada (imgsz) & 640--960 px (mayor si hay objetos pequeños) \\
-Épocas máximas & 50, con \emph{early stopping} a 15 sin mejora \\
-Tamaño de lote (batch) & 8--16, según memoria disponible \\
-Optimizador & AdamW (automático en Ultralytics) \\
-Semilla & fija, documentada, igual en todas las corridas comparables \\
+Resolución de entrada (imgsz) & 640--960 px & Mayor si hay objetos pequeños en la imagen \\
+Épocas máximas & 50 & Con \emph{early stopping} a 15 sin mejora \\
+Tamaño de lote (batch) & 8--16 & Según memoria de GPU disponible \\
+Optimizador & AdamW & Seleccionado automáticamente por Ultralytics \\
+Semilla & fija & Igual en todas las corridas que se vayan a comparar \\
 \bottomrule
 \end{tabular}
-\caption{Punto de partida razonable; ajustar según el dominio.}
+\caption{Punto de partida razonable; ajustar según el dominio y el hardware disponible.}
 \end{table}
+
+\emph{Early stopping} significa detener el entrenamiento automáticamente
+si el desempeño en el conjunto de prueba deja de mejorar durante un
+número fijo de épocas (aquí, 15) — evita gastar tiempo de cómputo
+entrenando de más una vez que el modelo ya dejó de aprender algo útil, y
+reduce el riesgo de sobreajuste.
 
 \newpage
 % ============================================================
@@ -255,36 +372,57 @@ Semilla & fija, documentada, igual en todas las corridas comparables \\
 El aporte metodológico central de este proyecto no es un modelo en
 particular, sino un \textbf{protocolo de siete experimentos} que aísla,
 uno a la vez, cada variable que puede explicar el desempeño de un sistema
-de detección con clases desbalanceadas. Se recomienda replicar esta misma
-secuencia de preguntas, adaptada al dominio propio:
+de detección con clases desbalanceadas. La lógica detrás de aislar
+variables una por una, en vez de cambiar varias a la vez, es que permite
+atribuir con confianza una mejora (o un empeoramiento) a una causa
+específica — si se cambian dos cosas al mismo tiempo y el resultado
+mejora, no hay forma de saber cuál de las dos lo causó.
+
+Se recomienda replicar esta misma secuencia de preguntas, adaptada al
+dominio propio:
 
 \begin{enumerate}[leftmargin=1.5cm, label=\textbf{\Alph*\arabic*.}]
     \item[\textbf{A1.}] \textbf{Línea base por clase.} ¿Qué tan bien
         detecta el sistema cada clase, sin ninguna estrategia adicional?
         Reportar precisión, recall, F1, AP50 y AP50-95 por clase, y
-        comparar el promedio macro contra el ponderado por soporte.
+        comparar el promedio macro (todas las clases pesan igual) contra
+        el ponderado por soporte (las clases con más ejemplos pesan más).
+        La diferencia entre ambos cuantifica directamente el efecto del
+        desbalance.
     \item[\textbf{A2.}] \textbf{Curva de aprendizaje.} Entrenar con
-        fracciones anidadas y crecientes del dataset (p.\,ej. 30/50/70/100\%),
-        siempre contra el mismo examen fijo, para determinar si el
-        desempeño está limitado por volumen de datos.
-    \item[\textbf{A3.}] \textbf{Ablación de ponderación por clase.}
-        Comparar distintos niveles de ponderación de la pérdida por
-        frecuencia inversa de clase, bajo condiciones idénticas.
+        fracciones anidadas y crecientes del dataset (p.\,ej.\
+        30/50/70/100\%), siempre contra el mismo examen fijo, para
+        determinar si el desempeño está limitado por volumen de datos o
+        por otra causa. Una fracción se dice ``anidada'' cuando el
+        conjunto del 30\% está completamente contenido en el del 50\%, y
+        así sucesivamente — esto evita que el cambio de desempeño entre
+        fracciones se deba a que cambió \emph{qué} imágenes se usaron, no
+        solo cuántas.
+    \item[\textbf{A3.}] \textbf{Ablación de ponderación por clase.} Una
+        \emph{ablación} es un experimento que activa o desactiva una sola
+        característica del sistema, manteniendo todo lo demás igual, para
+        medir su efecto real. Aquí se compara distintos niveles de
+        ponderación de la pérdida por frecuencia inversa de clase, bajo
+        condiciones idénticas.
     \item[\textbf{A4.}] \textbf{Comparación de arquitecturas.} Entrenar
-        las mismas condiciones con varias arquitecturas/tamaños de modelo,
-        para determinar el mejor equilibrio desempeño-costo.
+        las mismas condiciones con varias arquitecturas o tamaños de
+        modelo, para determinar el mejor equilibrio desempeño-costo.
     \item[\textbf{B1/B2.}] \textbf{Especialización por representatividad.}
         Entrenar modelos separados solo con las clases frecuentes (B1) y
-        solo con las raras (B2), para evaluar si especializar ayuda.
+        solo con las raras (B2), para evaluar si especializar el modelo
+        ayuda más que mantenerlo generalista.
     \item[\textbf{C.}] \textbf{Síntesis: especializar vs.\ ponderar.}
         Comparar, por clase, el desempeño del sistema completo ponderado
         (A3) contra el modelo especializado (B2), con una prueba
-        estadística pareada.
+        estadística pareada — la pregunta que en realidad motiva todo el
+        bloque B.
 \end{enumerate}
 
 \subsection{Cuantificación del desbalance de clases}
-Antes de decidir si el desbalance amerita una estrategia especial,
-cuantificarlo con al menos dos métricas complementarias:
+Antes de decidir si el desbalance amerita una estrategia especial, es
+recomendable cuantificarlo con al menos dos métricas complementarias, en
+vez de basarse solo en la intuición de ``estas clases se ven con pocos
+ejemplos'':
 
 \begin{align}
     \text{IR} &= \frac{n_{\max}}{n_{\min}}
@@ -294,78 +432,164 @@ cuantificarlo con al menos dos métricas complementarias:
 \end{align}
 
 \noindent donde $n_{\max}$ y $n_{\min}$ son los conteos de la clase más y
-menos representada, $p_i = n_i/N$ es la proporción de la clase $i$, y $K$
-es el número total de clases. El IR por sí solo puede sobreestimar la
-gravedad del desbalance si se concentra en solo un par de clases extremas;
-la entropía normalizada complementa esa lectura considerando la
-distribución completa.
+menos representada, $p_i = n_i/N$ es la proporción de la clase $i$
+respecto al total de instancias $N$, y $K$ es el número total de clases.
+El IR por sí solo puede sobreestimar la gravedad del desbalance si se
+concentra en solo un par de clases extremas y el resto está
+razonablemente equilibrado; la entropía normalizada complementa esa
+lectura considerando la distribución completa —un valor de $H_{norm}=1$
+indica balance perfecto entre todas las clases, mientras que valores
+cercanos a 0 indican que casi todos los ejemplos se concentran en muy
+pocas clases.
 
 \newpage
 % ============================================================
 \section{Paso 5 — Métricas de evaluación}
+\label{sec:metricas}
 % ============================================================
 
 \subsection{Definiciones base}
-Para una predicción $B_p$ y una anotación de referencia $B_g$:
+Para una predicción $B_p$ y una anotación de referencia $B_g$, la
+Intersección sobre Unión ya introducida en la Sección~\ref{sec:alcance}
+se calcula formalmente como:
 \begin{equation}
     \text{IoU}(B_p, B_g) = \frac{|B_p \cap B_g|}{|B_p \cup B_g|}
 \end{equation}
-Una predicción es verdadero positivo (VP) si $\text{IoU} \geq 0.5$
-(convención de Everingham et al., 2010) y coincide en clase; si no, es
-falso positivo (FP). Toda anotación sin predicción correspondiente es
-falso negativo (FN):
+Una predicción se clasifica como verdadero positivo (VP) si
+$\text{IoU} \geq 0.5$ (convención introducida por Everingham et al.,
+2010, y adoptada como estándar de facto desde entonces) y coincide en
+clase con la anotación; si no cumple ambas condiciones, es un falso
+positivo (FP). Toda anotación de referencia sin ninguna predicción
+correspondiente es un falso negativo (FN). A partir de estos tres
+conteos se derivan las tres métricas más comunes en detección de
+objetos:
 \begin{equation}
     P = \frac{VP}{VP+FP}, \qquad R = \frac{VP}{VP+FN}, \qquad
     F_1 = \frac{2PR}{P+R}
 \end{equation}
+Intuitivamente: la precisión ($P$) responde ``de todo lo que el modelo
+dijo que era una detección, ¿cuánto acertó?''; el recall ($R$) responde
+``de todo lo que realmente estaba ahí, ¿cuánto encontró el modelo?''; y
+$F_1$ combina ambas en un solo número, útil cuando no se quiere priorizar
+una sobre la otra.
 
 \subsection{Precisión promedio}
 \begin{equation}
     \text{mAP@}[0.5{:}0.95] = \frac{1}{10}\sum_{t \in \{0.50,\ldots,0.95\}} AP_t
 \end{equation}
-El mAP@0.5:0.95 penaliza con mayor severidad la imprecisión de
-localización que el mAP@0.5 único, y es el criterio recomendado para
-seleccionar el mejor punto de entrenamiento (no la última época).
+El mAP@0.5:0.95 —el criterio más exigente, y el usado por el protocolo de
+COCO— exige que la caja predicha coincida con precisión creciente en diez
+umbrales distintos de IoU (de 0.50, el más permisivo, a 0.95, casi
+perfecto), y promedia el resultado. Penaliza con mayor severidad la
+imprecisión de localización que el mAP@0.5 único (que solo exige un
+umbral de 0.50), y es el criterio recomendado para seleccionar el mejor
+punto de entrenamiento —no la última época entrenada, que puede no
+coincidir con el punto de mejor desempeño real si el entrenamiento
+continuó después de alcanzarlo.
 
 \subsection{Pruebas estadísticas recomendadas}
+Reportar una diferencia numérica entre dos condiciones (por ejemplo, ``el
+mAP subió de 0.40 a 0.42 al activar la ponderación'') no basta para
+afirmar que el cambio es real y no producto del azar de una sola corrida.
+Se recomienda acompañar cada comparación con una prueba estadística
+apropiada:
 \begin{itemize}[nosep]
     \item \textbf{Correlación de Pearson} entre $\ln(\text{datos de entrenamiento})$
-          y desempeño por clase (Experimento A1/A2).
-    \item \textbf{Prueba de Friedman} para comparar 3+ condiciones medidas
-          sobre las mismas arquitecturas (Experimento A3).
-    \item \textbf{Prueba de Wilcoxon} pareada, como post-hoc de Friedman o
-          para comparar dos condiciones directamente (Experimentos A3, C).
+          y desempeño por clase — para responder si el volumen de datos
+          predice el desempeño (Experimentos A1/A2).
+    \item \textbf{Prueba de Friedman} (Friedman, 1937) — para comparar
+          tres o más condiciones medidas sobre los mismos sujetos (aquí,
+          las mismas arquitecturas bajo distintos valores de un
+          hiperparámetro; Experimento A3).
+    \item \textbf{Prueba de Wilcoxon} (Wilcoxon, 1945), pareada — como
+          análisis post-hoc de Friedman, o para comparar directamente dos
+          condiciones sobre los mismos sujetos (Experimentos A3, C).
 \end{itemize}
-
-Todas estas pruebas están implementadas en \texttt{scipy.stats} y no
+Todas estas pruebas están implementadas en \texttt{scipy.stats}
+(\texttt{pearsonr}, \texttt{friedmanchisquare}, \texttt{wilcoxon}) y no
 requieren código propio más allá de organizar los datos en el formato
-esperado.
+esperado por cada función.
 
 \newpage
 % ============================================================
 \section{Paso 6 — Despliegue: trackeo y asociación}
+\label{sec:despliegue}
 % ============================================================
 
-Para un sistema que además debe identificar \emph{a quién} corresponde
-cada detección (no solo qué se detectó), se recomienda el siguiente patrón
-de dos modelos:
+Detectar una violación en un fotograma aislado no basta para generar un
+reporte de auditoría útil: sin saber \emph{quién} incurrió en cada
+incumplimiento a lo largo de una sesión, el sistema solo puede reportar
+eventos sueltos, no patrones de comportamiento por persona. Para resolver
+esto se recomienda el siguiente patrón de dos modelos, ejecutados en
+paralelo sobre cada fotograma:
 
 \begin{enumerate}[nosep]
-    \item Un modelo genérico preentrenado (p.\,ej.\ YOLO sobre COCO, clase
-          ``persona'') con un algoritmo de seguimiento multiobjeto
-          (\emph{tracking}) para asignar un identificador persistente a
-          cada individuo en cuadro.
+    \item Un modelo genérico preentrenado —por ejemplo, YOLO11n (Jocher
+          \& Qiu, 2024) sobre COCO, clase ``persona''— combinado con un
+          algoritmo de seguimiento multiobjeto, para asignar un
+          identificador persistente a cada individuo en cuadro.
     \item El modelo especializado del dominio propio (sin capacidad de
           seguimiento), corrido en paralelo sobre el mismo fotograma.
-    \item Una regla de asociación geométrica (IoU o contención del centro)
-          que vincule cada detección del modelo especializado con el
-          seguimiento de persona correspondiente.
+    \item Una regla de asociación geométrica —típicamente IoU o
+          contención del centro de la caja— que vincule cada detección
+          del modelo especializado con el seguimiento de persona
+          correspondiente.
 \end{enumerate}
 
 Este patrón evita tener que reentrenar el modelo del dominio para que
 además aprenda a detectar personas —una tarea genérica que ya resuelven
-bien los modelos preentrenados— y mantiene ambos modelos independientes y
-reemplazables por separado.
+bien los modelos preentrenados—, y mantiene ambos modelos independientes
+y reemplazables por separado.
+
+\subsection{Cómo funciona el seguimiento: Kalman y re-identificación}
+El algoritmo de seguimiento recomendado, BoT-SORT (Aharon et al., 2022),
+extiende el linaje de ByteTrack (Zhang et al., 2022) combinando dos
+mecanismos complementarios:
+
+\begin{itemize}[nosep]
+    \item Un \textbf{filtro de Kalman} (Kalman, 1960), un algoritmo
+          clásico de estimación que predice dónde \emph{debería} estar
+          cada persona en el siguiente fotograma, con base en su
+          posición y velocidad reciente, y corrige esa predicción cuando
+          llega la observación real. Esto permite seguir a una persona de
+          forma suave incluso si la detección de un fotograma en
+          particular es ruidosa o falla brevemente.
+    \item \textbf{Re-identificación por apariencia}, que le permite al
+          sistema reconocer que una persona que reaparece después de
+          estar oculta detrás de otra (oclusión parcial) es la misma que
+          antes, en vez de asignarle un identificador nuevo — un
+          escenario frecuente en cualquier entorno donde varias personas
+          se mueven alrededor de mobiliario o equipo compartido.
+\end{itemize}
+
+\subsection{Asociación por Intersección sobre Unión}
+Cada violación detectada por el modelo especializado se asocia, mediante
+IoU (Everingham et al., 2010; ver Sección~\ref{sec:metricas}), a la
+persona-caja con mayor solapamiento generada por el modelo de
+seguimiento. Las clases que no corresponden a una persona en particular
+—por ejemplo, el estado de una superficie o un derrame— deben excluirse
+deliberadamente de esta asociación, ya que no tiene sentido geométrico ni
+conceptual forzarlas a un individuo.
+
+\subsection{Desarrollo en dos fases}
+Se recomienda separar el desarrollo de este módulo en dos fases
+claramente delimitadas:
+
+\begin{itemize}[nosep]
+    \item \textbf{Fase 1 — validación sobre video grabado.} Se valida el
+          pipeline completo (detección, seguimiento y asociación) sobre
+          grabaciones ya existentes, sin la presión de tiempo real. Esto
+          permite iterar rápido sobre la lógica de asociación y detectar
+          errores antes de complicar el sistema con restricciones de
+          latencia.
+    \item \textbf{Fase 2 — conexión a cámara en vivo.} Una vez validada la
+          Fase 1, se conecta el mismo pipeline a una transmisión en vivo.
+          Aquí la latencia deja de ser una consideración secundaria y se
+          convierte en el criterio principal para decidir qué modelo de
+          detección desplegar —el mismo protocolo de benchmarking descrito
+          en el artículo asociado a este manual sirve para tomar esa
+          decisión con evidencia, no por intuición.
+\end{itemize}
 
 \subsection{Implementación de referencia}
 La implementación completa de este patrón —incluyendo interfaz web,
@@ -409,17 +633,59 @@ reportes por individuo— está disponible como código abierto en:
 % ============================================================
 
 \begin{itemize}[nosep, leftmargin=1.2cm]
+    \item[] Aharon, N., Orfaig, R., \& Bobrovsky, B.-Z. (2022).
+        \emph{BoT-SORT: Robust associations multi-pedestrian tracking}.
+        arXiv. \url{https://arxiv.org/abs/2206.14651}
     \item[] Everingham, M., Van Gool, L., Williams, C. K. I., Winn, J., \&
         Zisserman, A. (2010). The PASCAL Visual Object Classes (VOC)
         Challenge. \emph{International Journal of Computer Vision, 88}(2),
         303--338.
+    \item[] Friedman, M. (1937). The use of ranks to avoid the assumption
+        of normality implicit in the analysis of variance. \emph{Journal
+        of the American Statistical Association, 32}(200), 675--701.
     \item[] He, H., \& Garcia, E. A. (2009). Learning from imbalanced
         data. \emph{IEEE Transactions on Knowledge and Data Engineering,
         21}(9), 1263--1284.
+    \item[] Jocher, G., \& Qiu, J. (2024). \emph{Ultralytics YOLO11}
+        (Version 11.0.0) [Software]. Ultralytics.
+        \url{https://github.com/ultralytics/ultralytics}
+    \item[] Kalman, R. E. (1960). A new approach to linear filtering and
+        prediction problems. \emph{Journal of Basic Engineering, 82}(1),
+        35--45.
+    \item[] Li, X., Wang, W., Wu, L., Chen, S., Hu, X., Li, J., Tang, J.,
+        \& Yang, J. (2020). Generalized focal loss: Learning qualified
+        and distributed bounding boxes for dense object detection.
+        \emph{Advances in Neural Information Processing Systems (NeurIPS),
+        33}, 21002--21012.
     \item[] Lin, T.-Y., Maire, M., Belongie, S., Hays, J., Perona, P.,
         Ramanan, D., Dollár, P., \& Zitnick, C. L. (2014). Microsoft COCO:
         Common objects in context. En \emph{Computer Vision -- ECCV 2014}
         (pp.\ 740--755). Springer.
+    \item[] Paszke, A., Gross, S., Massa, F., Lerer, A., Bradbury, J.,
+        Chanan, G., Killeen, T., Lin, Z., Gimelshein, N., Antiga, L.,
+        Desmaison, A., Köpf, A., Yang, E., DeVito, Z., Raison, M.,
+        Tejani, A., Chilamkurthy, S., Steiner, B., Fang, L., Bai, J., \&
+        Chintala, S. (2019). PyTorch: An imperative style,
+        high-performance deep learning library. \emph{Advances in Neural
+        Information Processing Systems (NeurIPS), 32}, 8024--8035.
+    \item[] Redmon, J., Divvala, S., Girshick, R., \& Farhadi, A. (2016).
+        You only look once: Unified, real-time object detection.
+        \emph{Proceedings of the IEEE Conference on Computer Vision and
+        Pattern Recognition (CVPR)}, 779--788.
+    \item[] Wilcoxon, F. (1945). Individual comparisons by ranking
+        methods. \emph{Biometrics Bulletin, 1}(6), 80--83.
+    \item[] Yosinski, J., Clune, J., Bengio, Y., \& Lipton, Z. (2014). How
+        transferable are features in deep neural networks?
+        \emph{Advances in Neural Information Processing Systems (NeurIPS),
+        27}, 3320--3328.
+    \item[] Zhang, Y., Sun, P., Jiang, Y., Yu, D., Weng, F., Yuan, Z.,
+        Luo, P., Liu, W., \& Wang, X. (2022). ByteTrack: Multi-object
+        tracking by associating every detection box. En \emph{Computer
+        Vision -- ECCV 2022} (pp.\ 1--21). Springer.
+    \item[] Zheng, Z., Wang, P., Liu, W., Li, J., Ye, R., \& Ren, D.
+        (2020). Distance-IoU loss: Faster and better learning for
+        bounding box regression. \emph{Proceedings of the AAAI Conference
+        on Artificial Intelligence, 34}(7), 12993--13000.
 \end{itemize}
 
 \end{document}
