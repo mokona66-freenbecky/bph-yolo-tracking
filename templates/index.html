@@ -73,10 +73,15 @@
   }
   #video-wrap video { object-fit: cover; }
 
-  .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+  .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; margin-top: 14px; }
   .stat-tile { background: var(--bg-inset); border-radius: 8px; padding: 10px; text-align: center; }
   .stat-tile .val { font-size: 1.4rem; font-weight: 800; }
   .stat-tile .label { font-size: .68rem; color: var(--muted); }
+  .stat-tile.ok .val { color: var(--ok); }
+  .stat-tile.warn .val { color: var(--warn); }
+  .stat-tile.crit .val { color: var(--crit); }
+
+  button#btn-mute-audio.muted { background: var(--bg-inset); color: var(--crit); border-color: var(--crit); }
 
   #status-line { font-size: .82rem; color: var(--muted); margin: 10px 0; }
   #status-line.running { color: var(--ok); }
@@ -153,10 +158,12 @@
             <div class="stat-tile"><div class="val" id="m-frames">0</div><div class="label">Cuadros</div></div>
             <div class="stat-tile"><div class="val" id="m-active">0</div><div class="label">Personas activas</div></div>
             <div class="stat-tile"><div class="val" id="m-total">0</div><div class="label">Total histórico</div></div>
+            <div class="stat-tile ok" id="tile-inocuidad"><div class="val" id="m-inocuidad">100%</div><div class="label">Índice de inocuidad</div></div>
           </div>
-          <div style="margin-top:12px;display:flex;gap:8px;">
+          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
             <button id="btn-start-live">Iniciar cámara</button>
             <button id="btn-stop-live" class="secondary" disabled>Detener</button>
+            <button id="btn-mute-audio" class="secondary" title="Silenciar/activar la alerta sonora de incumplimientos críticos">🔊 Alerta sonora: activada</button>
           </div>
         </div>
         <div class="col">
@@ -218,7 +225,7 @@ document.getElementById("sel-model").addEventListener("change", checkModels);
 checkModels();
 
 /* ── Modo cámara en vivo ──────────────────────────────────────────────── */
-let ws = null, stream = null, capturing = false, awaitingResponse = false;
+let ws = null, stream = null, capturing = false, awaitingResponse = false, audioMuted = false;
 const FPS_TARGET = 5;
 const MIN_INTERVAL_MS = Math.round(1000 / FPS_TARGET);
 let lastSent = 0;
@@ -275,6 +282,13 @@ function drawFrame(persons, detections) {
   });
 
   criticalBanner.style.display = huboCritico ? "block" : "none";
+  if (huboCritico) {
+    ctx.save();
+    ctx.strokeStyle = "#f87171";
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+    ctx.restore();
+  }
 
   detections.slice(-4).forEach(d => {
     const pill = document.createElement("div");
@@ -289,7 +303,7 @@ function openWS() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/ws/live`);
   ws.onopen = () => {
-    ws.send(JSON.stringify({ type: "start", model: document.getElementById("sel-model").value }));
+    ws.send(JSON.stringify({ type: "start", model: document.getElementById("sel-model").value, muted: audioMuted }));
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
@@ -302,6 +316,11 @@ function openWS() {
       document.getElementById("m-frames").textContent = msg.stats.frames;
       document.getElementById("m-active").textContent = msg.stats.active_tracks;
       document.getElementById("m-total").textContent = msg.stats.total_tracks;
+      const inocuidadPct = msg.stats.inocuidad_pct ?? 100;
+      document.getElementById("m-inocuidad").textContent = inocuidadPct.toFixed(1) + "%";
+      const tileInocuidad = document.getElementById("tile-inocuidad");
+      tileInocuidad.classList.remove("ok", "warn", "crit");
+      tileInocuidad.classList.add(inocuidadPct >= 90 ? "ok" : inocuidadPct >= 70 ? "warn" : "crit");
       awaitingResponse = false;
       sendFrameIfReady();
     } else if (msg.type === "stopped") {
@@ -346,6 +365,16 @@ btnStartLive.addEventListener("click", async () => {
   }
   btnStopLive.disabled = false;
   openWS();
+});
+
+const btnMuteAudio = document.getElementById("btn-mute-audio");
+btnMuteAudio.addEventListener("click", () => {
+  audioMuted = !audioMuted;
+  btnMuteAudio.textContent = audioMuted ? "🔇 Alerta sonora: silenciada" : "🔊 Alerta sonora: activada";
+  btnMuteAudio.classList.toggle("muted", audioMuted);
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "mute", muted: audioMuted }));
+  }
 });
 
 btnStopLive.addEventListener("click", () => {

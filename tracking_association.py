@@ -38,7 +38,7 @@ import urllib.request
 import cv2
 import numpy as np
 
-from classes_config import CLASS_BY_ID, CRITICAL_IDS
+from classes_config import CLASS_BY_ID, CRITICAL_IDS, VIOLATION_IDS
 from report_generator import generate_person_reports
 from audio_alert import reproducir_alerta_critica
 
@@ -58,9 +58,10 @@ MODELOS_DISPONIBLES = {
 }
 
 # Cada cuantos segundos, como maximo, se permite repetir la alerta sonora
-# para la MISMA persona + MISMA clase critica -- evita un beep continuo
-# frame tras frame mientras la violacion sigue en pantalla.
-SEGUNDOS_ENTRE_ALERTAS_REPETIDAS = 5.0
+# para la MISMA persona + MISMA clase critica -- se repite mientras la
+# persona no corrija el incumplimiento (deja de detectarse esa clase) o
+# termine el video/la deteccion.
+SEGUNDOS_ENTRE_ALERTAS_REPETIDAS = 20.0
 
 
 def color_por_track_id(track_id):
@@ -139,6 +140,36 @@ def asociar_detecciones_a_personas(bph_cajas, bph_clases, nombres_por_id, person
         ids_asignados.append(personas_ids[mejor_idx] if mejor_idx != -1 else None)
 
     return ids_asignados
+
+
+def actualizar_metrica_inocuidad(bph_clases, contadores: dict) -> tuple:
+    """Acumula, sobre `contadores` (dict mutable con llaves 'total' y
+    'violaciones' que el llamador conserva entre frames), las detecciones
+    BPH del frame actual y devuelve:
+      - inocuidad_pct: % acumulado de detecciones que NO son incumplimiento
+        (100.0 si todavía no hay ninguna detección).
+      - momento_critico: True si en ESTE frame (no acumulado) aparece
+        alguna clase crítica -- se usa para marcar el frame como riesgo
+        inminente, a diferencia del índice acumulado que resume la sesión.
+
+    Compartida entre el modo CLI (`procesar_video`) y la app web
+    (`web_app.py`, tanto para video subido como cámara en vivo) para que
+    el criterio de "inocuidad" no diverja entre los tres flujos.
+    """
+    momento_critico = False
+    for id_clase in bph_clases:
+        id_clase = int(id_clase)
+        contadores["total"] += 1
+        if id_clase in VIOLATION_IDS:
+            contadores["violaciones"] += 1
+        if id_clase in CRITICAL_IDS:
+            momento_critico = True
+
+    total = contadores["total"]
+    inocuidad_pct = (
+        round((1 - contadores["violaciones"] / total) * 100, 1) if total > 0 else 100.0
+    )
+    return inocuidad_pct, momento_critico
 
 
 def descargar_video_de_prueba():
@@ -259,6 +290,11 @@ def procesar_video(
     eventos_por_persona: dict[int, list[dict]] = {}
     # Ultima vez (segundos desde el inicio) que se avisó de esta (track_id, class_id) critica
     ultima_alerta: dict[tuple, float] = {}
+    # Contadores acumulados para el índice de inocuidad (ver actualizar_metrica_inocuidad)
+    contadores_inocuidad = {"total": 0, "violaciones": 0}
+    # Alerta sonora activa por defecto; se puede silenciar en vivo con la tecla "M"
+    # (solo tiene sentido con --show, que es donde hay ventana para capturar teclas)
+    audio_activa = True
 
     try:
         while cap.isOpened():
@@ -284,26 +320,34 @@ def procesar_video(
                     "class_id": int(id_clase), "frame": frame_count, "conf": float(conf),
                 })
 
-                if es_camara_en_vivo and int(id_clase) in CRITICAL_IDS:
+                if int(id_clase) in CRITICAL_IDS:
                     clave = (int(pid), int(id_clase))
                     ultima_vez = ultima_alerta.get(clave, -999.0)
                     if segundos_transcurridos - ultima_vez >= SEGUNDOS_ENTRE_ALERTAS_REPETIDAS:
-                        reproducir_alerta_critica()
+                        if audio_activa:
+                            reproducir_alerta_critica()
                         ultima_alerta[clave] = segundos_transcurridos
+
+            inocuidad_pct, momento_critico = actualizar_metrica_inocuidad(bph_clases, contadores_inocuidad)
 
             # --- PASO E: visualizacion ---
             _dibujar_frame(
                 frame, personas_cajas, personas_ids, bph_cajas, bph_clases, bph_confs,
                 ids_asignados, nombres_clases, frame_count, total_frames,
                 len(personas_ids), len(tracks_historicos), demo_mode, es_camara_en_vivo,
+                inocuidad_pct=inocuidad_pct, momento_critico=momento_critico, audio_activa=audio_activa,
             )
 
             out.write(frame)
 
             if mostrar_ventana:
                 cv2.imshow("BPH-YOLO — Trackeo y asociación", frame)
-                if cv2.waitKey(1) & 0xFF == ord("q"):
+                tecla = cv2.waitKey(1) & 0xFF
+                if tecla == ord("q"):
                     break
+                elif tecla == ord("m"):
+                    audio_activa = not audio_activa
+                    print(f"[INFO] Alerta sonora {'activada' if audio_activa else 'silenciada'} (tecla M).")
 
             if frame_count % 30 == 0:
                 elapsed = time.time() - t_inicio
@@ -374,9 +418,20 @@ def _detecciones_simuladas(personas_ids, personas_cajas, ancho, alto):
 
 def _dibujar_frame(frame, personas_cajas, personas_ids, bph_cajas, bph_clases, bph_confs,
                     ids_asignados, nombres_clases, frame_count, total_frames,
-                    n_activos, n_historicos, demo_mode, es_camara_en_vivo):
+                    n_activos, n_historicos, demo_mode, es_camara_en_vivo,
+                    inocuidad_pct=None, momento_critico=False, audio_activa=True):
     """Dibuja las cajas de personas, las detecciones BPH y el HUD de estado
-    sobre el frame (in-place)."""
+    sobre el frame (in-place).
+
+    inocuidad_pct: índice acumulado de inocuidad (0-100, ver
+      `actualizar_metrica_inocuidad`) a mostrar en el HUD, o None para
+      omitirlo (p.ej. si el llamador no lo calcula).
+    momento_critico: si True, se marca el frame completo (borde + banda de
+      texto) como momento crítico de inocuidad -- se calcula por frame, no
+      acumulado, para reflejar el riesgo EN ESE INSTANTE.
+    audio_activa: si False, se indica en el HUD que la alerta sonora está
+      silenciada (solo relevante donde puede sonar, ver `procesar_video`
+      y `web_app.ws_live`)."""
     for caja_persona, pid in zip(personas_cajas, personas_ids):
         px1, py1, px2, py2 = map(int, caja_persona)
         color = color_por_track_id(pid)
@@ -408,15 +463,45 @@ def _dibujar_frame(frame, personas_cajas, personas_ids, bph_cajas, bph_clases, b
             cv2.putText(frame, etiqueta, (bx1, by1 - 5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
 
+    y_hud = 30
     texto_frame = f"Cuadro: {frame_count}" if es_camara_en_vivo else f"Cuadro: {frame_count}/{total_frames}"
-    cv2.putText(frame, texto_frame, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    cv2.putText(frame, texto_frame, (10, y_hud), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    y_hud += 30
     cv2.putText(frame, f"Personas activas: {n_activos} | Total histórico: {n_historicos}",
-                (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+                (10, y_hud), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    y_hud += 30
+
+    if inocuidad_pct is not None:
+        if inocuidad_pct >= 90:
+            color_inocuidad = (0, 200, 0)
+        elif inocuidad_pct >= 70:
+            color_inocuidad = (0, 165, 255)
+        else:
+            color_inocuidad = (0, 0, 255)
+        cv2.putText(frame, f"Indice de inocuidad: {inocuidad_pct:.1f}%", (10, y_hud),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, color_inocuidad, 2)
+        y_hud += 30
+
     if demo_mode:
-        cv2.putText(frame, "MODO DEMO (BPH SIMULADO)", (10, 90),
+        cv2.putText(frame, "MODO DEMO (BPH SIMULADO)", (10, y_hud),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+        y_hud += 30
     if es_camara_en_vivo:
-        cv2.putText(frame, "EN VIVO", (10, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
+        cv2.putText(frame, "EN VIVO", (10, y_hud), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
+        y_hud += 30
+    if not audio_activa:
+        cv2.putText(frame, "ALERTA SONORA SILENCIADA (tecla M)", (10, y_hud),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 0), 2)
+        y_hud += 30
+
+    if momento_critico:
+        alto_frame, ancho_frame = frame.shape[:2]
+        cv2.rectangle(frame, (0, 0), (ancho_frame - 1, alto_frame - 1), (0, 0, 255), 8)
+        texto_critico = "MOMENTO CRITICO DE INOCUIDAD"
+        (tw, th), _ = cv2.getTextSize(texto_critico, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+        cv2.rectangle(frame, (0, alto_frame - th - 20), (tw + 20, alto_frame), (0, 0, 255), -1)
+        cv2.putText(frame, texto_critico, (10, alto_frame - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
 
 
 def main():

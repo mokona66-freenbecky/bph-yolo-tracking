@@ -37,6 +37,7 @@ from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from classes_config import CLASS_BY_ID
 from tracking_association import (
     procesar_frame, _dibujar_frame, resolver_dispositivo,
+    actualizar_metrica_inocuidad, SEGUNDOS_ENTRE_ALERTAS_REPETIDAS,
 )
 from report_generator import generate_person_reports
 from audio_alert import reproducir_alerta_critica
@@ -150,6 +151,7 @@ def _run_upload_job(job_id: str, input_path: str, model_key: str) -> None:
         out = cv2.VideoWriter(str(output_path), fourcc, fps, (ancho, alto))
 
         eventos_por_persona: dict[int, list[dict]] = {}
+        contadores_inocuidad = {"total": 0, "violaciones": 0}
         frame_count = 0
 
         while cap.isOpened():
@@ -168,11 +170,14 @@ def _run_upload_job(job_id: str, input_path: str, model_key: str) -> None:
                     {"class_id": int(id_clase), "frame": frame_count, "conf": float(conf)}
                 )
 
+            inocuidad_pct, momento_critico = actualizar_metrica_inocuidad(bph_clases, contadores_inocuidad)
+
             nombres_clases = bph_model.names if bph_model is not None else CLASS_BY_ID
             _dibujar_frame(
                 frame, personas_cajas, personas_ids, bph_cajas, bph_clases, bph_confs,
                 ids_asignados, nombres_clases, frame_count, total_frames,
                 len(personas_ids), len(eventos_por_persona), demo_mode, False,
+                inocuidad_pct=inocuidad_pct, momento_critico=momento_critico,
             )
             out.write(frame)
             job["progress"] = round(frame_count / total_frames * 100, 1)
@@ -226,8 +231,9 @@ async def api_download_reporte(job_id: str, filename: str):
 async def ws_live(websocket: WebSocket):
     """
     Protocolo:
-      Navegador → Servidor: {"type":"start", "model":"yolov8s"}
+      Navegador → Servidor: {"type":"start", "model":"yolov8s", "muted": bool}
                              {"type":"frame", "data":"data:image/jpeg;base64,..."}
+                             {"type":"mute", "muted": bool}
                              {"type":"stop"}
       Servidor → Navegador: {"type":"started", "model_ready": bool}
                              {"type":"detections", "detections":[...], "persons":[...], "stats":{...}}
@@ -236,7 +242,11 @@ async def ws_live(websocket: WebSocket):
     La alerta sonora ante un incumplimiento crítico suena en la máquina
     donde corre ESTE SERVIDOR (no en el celular que manda el video) --
     apropiado para el caso de uso de un supervisor viendo el panel en su
-    propia computadora mientras el video viene de otra cámara.
+    propia computadora mientras el video viene de otra cámara. Por eso el
+    silenciado ("mute") también se controla desde ese mismo panel: el
+    navegador manda su preferencia y el servidor deja de reproducir el
+    audio (pero sigue detectando y marcando el momento crítico en pantalla)
+    hasta que se vuelva a activar.
     """
     await websocket.accept()
     person_model = _get_person_model()
@@ -246,6 +256,8 @@ async def ws_live(websocket: WebSocket):
     demo_mode = True
     eventos_por_persona: dict[int, list[dict]] = {}
     ultima_alerta: dict[tuple, float] = {}
+    contadores_inocuidad = {"total": 0, "violaciones": 0}
+    audio_activo = True
     frame_count = 0
     t_inicio = time.time()
 
@@ -258,7 +270,11 @@ async def ws_live(websocket: WebSocket):
                 model_key = msg.get("model", "yolov8s")
                 bph_model = _get_bph_model(model_key)
                 demo_mode = bph_model is None
+                audio_activo = not msg.get("muted", False)
                 await websocket.send_json({"type": "started", "model_ready": bph_model is not None})
+
+            elif mtype == "mute":
+                audio_activo = not msg.get("muted", False)
 
             elif mtype == "frame":
                 raw = msg.get("data", "")
@@ -304,9 +320,12 @@ async def ws_live(websocket: WebSocket):
                         )
                         if cls.critical:
                             clave = (int(pid), int(id_clase))
-                            if segundos_transcurridos - ultima_alerta.get(clave, -999.0) >= 5.0:
-                                reproducir_alerta_critica()
+                            if segundos_transcurridos - ultima_alerta.get(clave, -999.0) >= SEGUNDOS_ENTRE_ALERTAS_REPETIDAS:
+                                if audio_activo:
+                                    reproducir_alerta_critica()
                                 ultima_alerta[clave] = segundos_transcurridos
+
+                inocuidad_pct, momento_critico = actualizar_metrica_inocuidad(bph_clases, contadores_inocuidad)
 
                 personas_salida = [
                     {
@@ -325,6 +344,9 @@ async def ws_live(websocket: WebSocket):
                         "active_tracks": len(personas_ids),
                         "total_tracks": len(eventos_por_persona),
                         "demo_mode": demo_mode,
+                        "inocuidad_pct": inocuidad_pct,
+                        "momento_critico": momento_critico,
+                        "audio_activo": audio_activo,
                     },
                 })
 

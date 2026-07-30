@@ -1,19 +1,39 @@
 # BoT-SORT tracker config para BPH-YOLO Fase 2 -- camara fija de laboratorio.
-# Basado en el default de Ultralytics, con dos cambios deliberados:
+# Basado en el default de Ultralytics, con cuatro cambios deliberados:
 #   1. with_reid: True  -- reidentificacion por apariencia, para que una persona
 #      que sale y vuelve a entrar de cuadro conserve su track_id en vez de recibir
 #      uno nuevo (requisito explicito del diseño de Fase 2).
 #   2. gmc_method: none -- la camara es fija (no hay movimiento de camara que
 #      compensar), asi que sparseOptFlow solo consume computo sin aportar nada.
+#   3. track_buffer: 600 (en vez del default 30) -- OJO, esta cifra son FRAMES
+#      PROCESADOS por el tracker, no segundos reales. A ~30 FPS (video grabado
+#      tipico) equivale a ~20s de tolerancia antes de que el track se borre
+#      definitivamente; en la camara en vivo del navegador (throttled a 5 FPS
+#      en templates/index.html) da incluso mas margen (~120s). Con el default
+#      de 30 frames, una persona que sale de cuadro pierde su ID en ~1s (video)
+#      o ~6s (en vivo) sin importar que tan bien funcione el ReID, porque el
+#      track se elimina antes de que pueda volver.
+#   4. proximity_thresh: 0.1 (en vez del default 0.5) -- ver bot_sort.py
+#      (Ultralytics): la comparacion por apariencia (ReID) solo se toma en
+#      cuenta si la caja predicha por Kalman tiene al menos este IoU con la
+#      deteccion nueva; con el default 0.5, alguien que sale completamente de
+#      cuadro y reaparece en otra zona (IoU=0 con la posicion predicha) nunca
+#      llega a comparar apariencia, aunque sea la misma persona. Bajarlo deja
+#      que el ReID decida el match aunque no haya solape espacial.
+#      Contrapeso: appearance_thresh se mantiene alto (0.8) para reducir el
+#      riesgo de fusionar por error a dos personas distintas que se visten
+#      igual (misma bata blanca, cofia, cubrebocas) -- si en la practica ves
+#      IDs que se intercambian entre personas reales, sube proximity_thresh
+#      un poco o sube appearance_thresh todavia mas.
 tracker_type: botsort
 track_high_thresh: 0.25
 track_low_thresh: 0.1
 new_track_thresh: 0.25
-track_buffer: 30
+track_buffer: 600
 match_thresh: 0.8
 fuse_score: True
 gmc_method: none
-proximity_thresh: 0.5
+proximity_thresh: 0.1
 appearance_thresh: 0.8
 with_reid: True
 model: auto

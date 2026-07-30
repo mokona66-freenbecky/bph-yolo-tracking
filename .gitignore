@@ -30,3 +30,13 @@ __pycache__/
 # Secretos (si se agrega alguno mas adelante)
 .env
 .env.local
+
+# Certificado/llave TLS autofirmados para pruebas locales de HTTPS
+*.pem
+
+# Logs de servidor local
+uvicorn_*.log
+
+# Captura de pantalla con rostro identificable sin difuminar -- solo se
+# publica la version difuminada (figura_captura_trackeo_difuminada.png)
+figura_captura_trackeo.png
